@@ -155,7 +155,7 @@ The preview pane shows the tree's path and branch, any `salvage_keep` files park
 | `*` | The worktree this shell is standing in. |
 | `REPO` | Which repo the row belongs to. Shown only under `--all`. |
 | `NAME` | The worktree's name, or the session's name for a `▸` row. |
-| `GIT` | The count of uncommitted paths, or `clean`. `MISSING` means git still lists the worktree but the directory is gone. `UNKNOWN` means `git status` failed there. Teardown refuses both. |
+| `GIT` | The count of uncommitted paths, or `clean`. `MISSING` means git still lists the worktree but the directory is gone. `UNKNOWN` means `git status` failed there, or the tree's `.git` pointers do not lead back to its repo, so no git was run in it. Teardown refuses both. |
 | `SYNC` | Ahead and behind the upstream branch, or the repo's default branch when there is no upstream, which is the usual case for a fresh tree. `=` means level. |
 | `BY` | Who made the worktree: `orchard`, `claude`, `zed`, `paseo`, `emdash`, `git`, or a label you defined. |
 | `AGE` | Since the session started, or since the worktree directory last changed. Not creation time. |

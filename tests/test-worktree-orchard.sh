@@ -560,6 +560,63 @@ has "and says how to list trees" "$(cat "$WORK/err")" "worktree-orchard --trees"
 run "$R" rm
 check "rm with no name is a usage error" "$?" 2
 
+# === git hardening and pointer checks ========================================
+# A tree is often written by an agent working inside a sandbox, and this
+# command runs git there from outside it. An fsmonitor command or a hooks
+# path in a config git reads is a command git would run for it, so every git
+# call turns both off. And a tree's .git file, or the commondir and gitdir
+# files in its gitdir, could be rewritten to aim git at another repo, so a
+# tree whose pointers do not lead back to its repo gets no git run in it.
+PLANT="$WORK/planted"
+git -C "$R" config core.fsmonitor "touch $PLANT.fsmonitor"
+mkdir -p "$WORK/plant-hooks"
+for h in post-index-change post-checkout reference-transaction; do
+  printf '#!/bin/sh\ntouch %s.%s\n' "$PLANT" "$h" > "$WORK/plant-hooks/$h"; chmod +x "$WORK/plant-hooks/$h"
+done
+git -C "$R" config core.hooksPath "$WORK/plant-hooks"
+run "$R" --trees
+planted() { ls "$PLANT".* 2>/dev/null | tr '\n' ' '; }
+check "listing runs no fsmonitor command and no hook from the repo's config" "$(planted)" ""
+ORCHARD_NO_HOOKS=1 run "$R" new hard --none
+has "new still runs the repo's own hooks" "$(planted)" "$PLANT.post-checkout"
+case "$(planted)" in *fsmonitor*) bad "  but no fsmonitor command" "$(planted)" ;; *) ok "  but no fsmonitor command" ;; esac
+rm -f "$PLANT".*
+cp "$SALV_SRC" "$SALV" && chmod +x "$SALV"
+ORCHARD_SALVAGE="$SALV" STDIN_FILE="$WORK/yes" run "$R" rm hard
+[ ! -e "$R/.claude/worktrees/hard" ] && ok "rm with salvage still removes a tree under a planted config" || bad "rm with salvage still removes a tree under a planted config" "$(cat "$WORK/err")"
+check "and runs no fsmonitor command or hook on the way" "$(planted)" ""
+git -C "$R" config --unset core.fsmonitor; git -C "$R" config --unset core.hooksPath
+
+O="$WORK/code/other"
+git -C "$WORK/code" init -q other && git -C "$O" commit -q --allow-empty -m init
+git -C "$O" worktree add -q -b theirs "$O/.claude/worktrees/theirs" 2>/dev/null
+git -C "$O" config core.fsmonitor "touch $PLANT.other"
+run "$R" new redirected --none
+T="$R/.claude/worktrees/redirected"
+TG=$(sed -n 's/^gitdir: //p' "$T/.git")
+cp "$T/.git" "$WORK/dotgit"
+printf 'gitdir: %s\n' "$O/.git/worktrees/theirs" > "$T/.git"
+run "$R" --trees
+has "a tree whose .git file points into another repo lists as UNKNOWN" "$(grep redirected "$WORK/out")" "UNKNOWN"
+STDIN_FILE="$WORK/yes" run "$R" rm -f redirected
+[ "$?" != 0 ] && [ -d "$T" ] && ok "and rm, even rm -f, refuses it" || bad "and rm, even rm -f, refuses it" "$(cat "$WORK/err")"
+has "saying its pointers do not lead back to the repo" "$(cat "$WORK/err")" "pointers do not lead back to $R"
+check "and no git ran in the other repo" "$(planted)" ""
+cp "$WORK/dotgit" "$T/.git"
+cp "$TG/commondir" "$WORK/commondir"
+printf '%s\n' "$O/.git" > "$TG/commondir"
+STDIN_FILE="$WORK/yes" run "$R" rm redirected
+[ "$?" != 0 ] && [ -d "$T" ] && ok "rm refuses a tree whose commondir names another repo" || bad "rm refuses a tree whose commondir names another repo" "$(cat "$WORK/err")"
+cp "$WORK/commondir" "$TG/commondir"
+cp "$TG/gitdir" "$WORK/gitdir"
+printf '%s\n' "$O/.claude/worktrees/theirs/.git" > "$TG/gitdir"
+STDIN_FILE="$WORK/yes" run "$R" rm redirected
+[ "$?" != 0 ] && [ -d "$T" ] && ok "and one whose gitdir file names another tree" || bad "and one whose gitdir file names another tree" "$(cat "$WORK/err")"
+cp "$WORK/gitdir" "$TG/gitdir"
+STDIN_FILE="$WORK/yes" run "$R" rm redirected
+[ ! -e "$T" ] && ok "and removes it once every pointer is restored" || bad "and removes it once every pointer is restored" "$(cat "$WORK/err")"
+check "having run no git in the other repo throughout" "$(planted)" ""
+
 # === the picker ==============================================================
 ORCHARD_PICKER_DRY_RUN=1 run "$R" -i
 args=$(grep -a '^fzf-args' "$WORK/out")
