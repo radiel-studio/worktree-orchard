@@ -98,7 +98,14 @@ trap 'rm -rf "$WORK"' EXIT
 : > "$WORK/rescue"
 # git reports a nested repository or worktree as a directory entry ending in /;
 # those are skipped rather than copied whole.
-keep() { case "$1" in */|'') ;; *) [ -f "$tree/$1" ] && printf '%s\0' "$1" >> "$WORK/rescue" ;; esac; }
+# A symbolic link is kept as the link itself: [ -f ] and a plain cp both follow
+# one, which copied whatever file it pointed at, even one outside the tree,
+# into the main checkout, where every session can read it. Every copy below
+# uses cp -P for the same reason.
+keep() {
+  case "$1" in */|'') return ;; esac
+  if [ -L "$tree/$1" ] || [ -f "$tree/$1" ]; then printf '%s\0' "$1" >> "$WORK/rescue"; fi
+}
 # An empty pathspec would list every ignored file in the tree, so an empty
 # salvage_keep skips the query instead.
 if [ -n "${keep_list// /}" ]; then
@@ -113,7 +120,8 @@ if [ -f "$inc" ]; then
     in_keep_list "$f" && continue
     # .worktreeinclude files were copied in from the main checkout, so an
     # unchanged one is already safe there.
-    cmp -s "$tree/$f" "$main/$f" 2>/dev/null && continue
+    # A link is never compared: cmp would read the file behind it.
+    [ ! -L "$tree/$f" ] && cmp -s "$tree/$f" "$main/$f" 2>/dev/null && continue
     keep "$f"
   done < <(git -C "$tree" ls-files -z --others --ignored --exclude-from="$inc" 2>/dev/null \
              | git -C "$tree" check-ignore -z --stdin 2>/dev/null)
@@ -168,13 +176,13 @@ if [ "$changed" -gt 0 ]; then
     [ -s "$dest/changes.patch" ] || rm -f "$dest/changes.patch"
   fi
   while IFS= read -r -d '' f; do
-    mkdir -p "$dest/untracked/$(dirname "$f")" && cp -p "$tree/$f" "$dest/untracked/$f" \
+    mkdir -p "$dest/untracked/$(dirname "$f")" && cp -pP "$tree/$f" "$dest/untracked/$f" \
       || fail "could not copy untracked $f"
   done < <(git -C "$tree" ls-files -z --others --exclude-standard)
 fi
 
 while IFS= read -r -d '' f; do
-  mkdir -p "$dest/files/$(dirname "$f")" && cp -p "$tree/$f" "$dest/files/$f" \
+  mkdir -p "$dest/files/$(dirname "$f")" && cp -pP "$tree/$f" "$dest/files/$f" \
     || fail "could not copy $f"
 done < "$WORK/rescue"
 

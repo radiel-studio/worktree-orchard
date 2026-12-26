@@ -139,6 +139,9 @@ printf 'KEY=1\n' > "$R/.env"; chmod 600 "$R/.env"
 mkdir -p "$R/.claude" "$R/secret/deep"
 printf '{}\n' > "$R/.claude/settings.local.json"
 printf 's\n' > "$R/secret/deep/key"
+# A link to a file outside the repo: a new tree is read by every session, so
+# it must get the link itself, never the file behind it.
+printf 'outside\n' > "$WORK/outside-file"; ln -s "$WORK/outside-file" "$R/secret/link"
 printf 'n\n' > "$R/notes.txt"          # matches the list, but git does not ignore it
 printf 'l\n' > "$R/debug.log"          # ignored, but not on the list
 printf 'other tree\n' > "$R/.claude/worktrees/plain/.env"   # inside another worktree
@@ -149,11 +152,12 @@ check "keeps the file mode" "$(stat -c %a "$I/.env" 2>/dev/null || stat -f %Lp "
 check "copied content is the main checkout's" "$(cat "$I/.env" 2>/dev/null)" "KEY=1"
 [ -f "$I/.claude/settings.local.json" ] && ok "creates parent directories" || bad "creates parent directories" "no settings.local.json"
 [ -f "$I/secret/deep/key" ] && ok "copies files under a listed directory" || bad "copies files under a listed directory" "no secret/deep/key"
+[ -L "$I/secret/link" ] && ok "copies a link as a link, not its target" || bad "copies a link as a link, not its target" "$(ls -l "$I/secret" 2>&1)"
 [ ! -e "$I/notes.txt" ] && ok "skips an untracked file git does not ignore" || bad "skips an untracked file git does not ignore" "notes.txt copied"
 check "leaves a tracked file as checked out" "$(cat "$I/tracked.txt")" tracked
 [ ! -e "$I/debug.log" ] && ok "skips an ignored file not on the list" || bad "skips an ignored file not on the list" "debug.log copied"
 [ ! -e "$I/.claude/worktrees" ] && ok "never copies out of another worktree" || bad "never copies out of another worktree" "$(find "$I/.claude" 2>&1)"
-has "reports how many files were copied" "$(cat "$WORK/err")" "copied 3 gitignored file(s)"
+has "reports how many files were copied, the link included" "$(cat "$WORK/err")" "copied 4 gitignored file(s)"
 
 # === new: starting the agent =============================================
 run "$R" new a1
