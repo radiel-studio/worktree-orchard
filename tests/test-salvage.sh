@@ -75,6 +75,10 @@ tree ign
 printf 'handoff\n' > "$WORK/ign/HANDOFF.md"
 mkdir -p "$WORK/ign/tmp/deep"; printf 'note\n' > "$WORK/ign/tmp/deep/note.md"
 printf 'noise\n' > "$WORK/ign/build.log"
+# A link to a file outside the tree. Salvage writes where every session can
+# read, so it must save the link itself and never the file behind it.
+printf 'outside\n' > "$WORK/outside-file"
+ln -s "$WORK/outside-file" "$WORK/ign/tmp/outside-link"
 # A salvage folder from before the move to .scratch/ stays where it is.
 mkdir -p "$M/tmp/salvage/old-1"; printf 'old\n' > "$M/tmp/salvage/old-1/SALVAGE.txt"
 salvage "$WORK/ign" --block
@@ -88,22 +92,31 @@ git -C "$M" check-ignore -q ".scratch/salvage/x" && ok "the salvage directory is
 [ -z "$(git -C "$M" status --porcelain)" ] && ok "main's git status stays clean" || bad "main's git status stays clean" "$(git -C "$M" status --porcelain)"
 has "SALVAGE.txt says where it came from" "$(cat "$d/SALVAGE.txt")" "Salvaged from $WORK/ign"
 check "an old tmp/salvage/ folder is left alone" "$(cat "$M/tmp/salvage/old-1/SALVAGE.txt" 2>&1)" "old"
+[ -L "$d/files/tmp/outside-link" ] && ok "saves a kept link as a link, not its target" || bad "saves a kept link as a link, not its target" "$(ls -l "$d/files/tmp" 2>&1)"
+check "and the saved link points where the original did" "$(readlink "$d/files/tmp/outside-link" 2>&1)" "$WORK/outside-file"
 
 tree envchg
 printf 'KEY=changed\n' > "$WORK/envchg/.env"
 salvage "$WORK/envchg"
 check "saves a .worktreeinclude file that differs from main's" "$(cat "$(saved envchg)/files/.env" 2>&1)" "KEY=changed"
 
+tree envlink
+rm -f "$WORK/envlink/.env"; ln -s "$WORK/outside-file" "$WORK/envlink/.env"
+salvage "$WORK/envlink"
+[ -L "$(saved envlink)/files/.env" ] && ok "saves a .worktreeinclude link as a link" || bad "saves a .worktreeinclude link as a link" "$(ls -l "$(saved envlink)/files" 2>&1)"
+
 # === uncommitted work =========================================================
 tree dirty
 printf 'edited\n' > "$WORK/dirty/tracked.txt"
 printf 'new\n' > "$WORK/dirty/fresh.txt"
+ln -s "$WORK/outside-file" "$WORK/dirty/fresh-link"
 salvage "$WORK/dirty" --block
 check "--block refuses a tree with uncommitted changes" "$?" 1
 has "and says why" "$(cat "$WORK/err")" "uncommitted change(s)"
 d=$(saved dirty)
 has "saves tracked changes as a patch" "$(cat "$d/changes.patch" 2>&1)" "+edited"
 check "saves untracked files" "$(cat "$d/untracked/fresh.txt" 2>&1)" "new"
+[ -L "$d/untracked/fresh-link" ] && ok "saves an untracked link as a link" || bad "saves an untracked link as a link" "$(ls -l "$d/untracked" 2>&1)"
 (cd "$M" && git apply --check "$d/changes.patch") && ok "the patch applies to main" || bad "the patch applies to main" "git apply --check failed"
 
 salvage "$WORK/dirty"

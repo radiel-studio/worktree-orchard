@@ -1523,8 +1523,11 @@ copy_includes() {  # $1 repo root  $2 new tree
   fi
   while IFS= read -r -d '' f; do
     case "$f" in */) continue ;; esac
-    [ -f "$root/$f" ] || continue
-    mkdir -p "$tree/$(dirname "$f")" && cp -p "$root/$f" "$tree/$f" && n=$(( n + 1 ))
+    # A link is copied as the link itself. [ -f ] and a plain cp follow one,
+    # which put whatever file it pointed at, even one outside the repo, into
+    # the new tree.
+    [ -L "$root/$f" ] || [ -f "$root/$f" ] || continue
+    mkdir -p "$tree/$(dirname "$f")" && cp -pP "$root/$f" "$tree/$f" && n=$(( n + 1 ))
   done < <(git -C "$root" ls-files -z --others --ignored --exclude-from="$inc" 2>/dev/null \
              | git -C "$root" check-ignore -z --stdin 2>/dev/null)
   echo "copied $n gitignored file(s) named in .worktreeinclude" >&2
