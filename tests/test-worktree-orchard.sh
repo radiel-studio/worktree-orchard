@@ -617,6 +617,37 @@ STDIN_FILE="$WORK/yes" run "$R" rm redirected
 [ ! -e "$T" ] && ok "and removes it once every pointer is restored" || bad "and removes it once every pointer is restored" "$(cat "$WORK/err")"
 check "having run no git in the other repo throughout" "$(planted)" ""
 
+# A planted submodule: a gitlink in the tree's index and a nested repo whose
+# config holds a filter.<name>.clean command. git status and git diff check a
+# submodule for changes, which runs that filter. diff.ignoreSubmodules=all
+# does not stop it, because ignore = none in the tree's own .gitmodules wins
+# over it, so every status and diff call passes --ignore-submodules=all.
+run "$R" new subbed --none
+S="$R/.claude/worktrees/subbed"
+git init -q "$S/sub"
+printf 'a\n' > "$S/sub/f"; printf 'f filter=x\n' > "$S/sub/.gitattributes"
+git -C "$S/sub" add f .gitattributes && git -C "$S/sub" commit -q -m s
+git -C "$S/sub" config filter.x.clean "touch $PLANT.filter; cat"
+# Same size, new time: git can only tell whether f changed by reading it
+# through the filter. A change of size would let it skip the filter.
+printf 'b\n' > "$S/sub/f"; touch -t 200001010000 "$S/sub/f"
+git -C "$S" update-index --add --cacheinfo "160000,$(git -C "$S/sub" rev-parse HEAD),sub"
+printf '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n' > "$S/.gitmodules"
+rm -f "$PLANT".*
+run "$R" --trees
+check "listing runs no filter from a planted submodule" "$(planted)" ""
+rm -f "$PLANT".*
+(cd "$R" && orch --preview-row "tree:$S" >/dev/null 2>&1)
+check "nor does the preview" "$(planted)" ""
+rm -f "$PLANT".*
+STDIN_FILE="$WORK/no" run "$R" rm subbed
+check "nor does rm" "$(planted)" ""
+git -C "$S" rm -q --cached sub; rm -rf "$S/sub" "$S/.gitmodules"
+STDIN_FILE="$WORK/yes" run "$R" rm subbed
+# Every status and diff call carries the flag, so a new one cannot miss it.
+missing=$(grep -nE '^[^#]*git -C "[^"]+" (status|diff)( |$)' "$SRC" "$SALV_SRC" | grep -v -- '--ignore-submodules=all' || true)
+check "every git status and git diff passes --ignore-submodules=all" "$missing" ""
+
 # === the picker ==============================================================
 ORCHARD_PICKER_DRY_RUN=1 run "$R" -i
 args=$(grep -a '^fzf-args' "$WORK/out")

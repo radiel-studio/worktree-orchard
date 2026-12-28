@@ -122,6 +122,27 @@ check "saves untracked files" "$(cat "$d/untracked/fresh.txt" 2>&1)" "new"
 salvage "$WORK/dirty"
 check "without --block it saves and allows removal" "$?" 0
 
+# A planted submodule: a gitlink in the index and a nested repo whose config
+# holds a filter command. Checking the submodule for changes runs the filter,
+# and .gitmodules ignore = none beats diff.ignoreSubmodules, so status and
+# diff here pass --ignore-submodules=all.
+tree subbed
+S="$WORK/subbed"; PLANT="$WORK/planted-filter"
+git init -q "$S/sub"
+printf 'a\n' > "$S/sub/f"; printf 'f filter=x\n' > "$S/sub/.gitattributes"
+git -C "$S/sub" add f .gitattributes && git -C "$S/sub" commit -q -m s
+git -C "$S/sub" config filter.x.clean "touch $PLANT; cat"
+# Same size, new time: git can only tell whether f changed by reading it
+# through the filter. A change of size would let it skip the filter.
+printf 'b\n' > "$S/sub/f"; touch -t 200001010000 "$S/sub/f"
+git -C "$S" update-index --add --cacheinfo "160000,$(git -C "$S/sub" rev-parse HEAD),sub"
+printf '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n' > "$S/.gitmodules"
+rm -f "$PLANT"
+salvage "$S" --check
+[ ! -e "$PLANT" ] && ok "--check runs no filter from a planted submodule" || bad "--check runs no filter from a planted submodule" "the filter ran"
+salvage "$S"
+[ ! -e "$PLANT" ] && ok "nor does a save, patch included" || bad "nor does a save, patch included" "the filter ran"
+
 # === unpushed commits =========================================================
 tree ahead
 git -C "$WORK/ahead" commit -q --allow-empty -m "local only"

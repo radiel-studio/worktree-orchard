@@ -61,6 +61,10 @@ PROG=${0##*/}
 # `new` keeps the repo's own hooks, as git worktree add always has: it acts on
 # the repo rather than on a tree.
 git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+# --ignore-submodules=all on every status and diff: checking a submodule for
+# changes runs git inside it, with whatever config a session planted there.
+# diff.ignoreSubmodules in git() would not hold, since ignore = none in the
+# tree's own .gitmodules overrides it.
 
 # The script's own absolute path, fixed before -C can change directory. A
 # relative $0 (bin/worktree-orchard) resolved after the cd would point inside
@@ -681,7 +685,7 @@ git_state() {  # $1 worktree path  $2 repo root -> "<dirty><SEP><ahead/behind>"
     # straight into it reports a corrupt or bare repo as "clean" and walks it
     # into the teardown gate. Capture the output and the exit code separately.
     local out
-    if out=$(git -C "$p" status --porcelain 2>/dev/null); then
+    if out=$(git -C "$p" status --porcelain --ignore-submodules=all 2>/dev/null); then
       dirty=$(printf '%s\n' "$out" | grep -c . || true)
       [ "$dirty" = 0 ] && dirty="clean" || dirty="+$dirty"
     else
@@ -1278,7 +1282,7 @@ preview_row() {  # $1 key
   fi
   # awk, not head: head quits after twenty lines, a long status then dies of
   # SIGPIPE, and pipefail with set -e ended the preview here, before the commits.
-  git -C "$path" status -sb 2>/dev/null | awk 'NR <= 20'
+  git -C "$path" status -sb --ignore-submodules=all 2>/dev/null | awk 'NR <= 20'
   echo
   git -C "$path" log --oneline -5 2>/dev/null
 }
@@ -1715,7 +1719,7 @@ teardown_row() {  # $1 key  [$2 force: 1|0, from rm -f]
     fi
   else
     local ignored count sample
-    ignored=$(git -C "$path" status --porcelain --ignored 2>/dev/null | sed -n 's/^!! //p' | grep -v '^\.claude/' || true)
+    ignored=$(git -C "$path" status --porcelain --ignored --ignore-submodules=all 2>/dev/null | sed -n 's/^!! //p' | grep -v '^\.claude/' || true)
     count=$(printf '%s\n' "$ignored" | grep -c . || true)
     if [ "$count" != 0 ]; then
       # awk reads the whole list. head stopped after four, printf died writing
