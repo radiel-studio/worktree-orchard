@@ -52,6 +52,10 @@ esac
 # is a command git would run on the agent's behalf with none of the sandbox's
 # limits. A function, so no call can miss it.
 git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+# --ignore-submodules=all on every status and diff: checking a submodule for
+# changes runs git inside it, with whatever config a session planted there.
+# diff.ignoreSubmodules in git() would not hold, since ignore = none in the
+# tree's own .gitmodules overrides it.
 
 tree=$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null) \
   || { echo "$PROG: ${1:-.} is not inside a git worktree" >&2; exit 2; }
@@ -66,7 +70,7 @@ name=$(basename "$tree")
 # --- what is at risk ----------------------------------------------------------
 
 # Uncommitted: tracked changes and untracked files git does not ignore.
-changed=$(git -C "$tree" status --porcelain --untracked-files=all | grep -c . || true)
+changed=$(git -C "$tree" status --porcelain --untracked-files=all --ignore-submodules=all | grep -c . || true)
 
 # Unpushed: commits on HEAD that no remote-tracking ref holds. A repository
 # with no remote-tracking refs at all has nothing to compare against, so the
@@ -179,7 +183,7 @@ mkdir -p "$dest" || fail "could not create $dest"
 
 if [ "$changed" -gt 0 ]; then
   if git -C "$tree" rev-parse --verify -q HEAD >/dev/null; then
-    git -C "$tree" diff --binary HEAD > "$dest/changes.patch" || fail "could not write the patch"
+    git -C "$tree" diff --binary --ignore-submodules=all HEAD > "$dest/changes.patch" || fail "could not write the patch"
     [ -s "$dest/changes.patch" ] || rm -f "$dest/changes.patch"
   fi
   while IFS= read -r -d '' f; do
