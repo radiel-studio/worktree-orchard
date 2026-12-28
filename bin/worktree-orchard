@@ -53,6 +53,15 @@ set -euo pipefail
 # called `wt` reads as wt everywhere, including the help text.
 PROG=${0##*/}
 
+# Every git call runs with fsmonitor and hooks off. The trees this reads are
+# often written by an agent working inside a sandbox, and this runs outside it:
+# an fsmonitor command or a hooks path, planted in a config git reads there,
+# is a command git would run on the agent's behalf with none of the sandbox's
+# limits. A function, so no call can miss it.
+# `new` keeps the repo's own hooks, as git worktree add always has: it acts on
+# the repo rather than on a tree.
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+
 # The script's own absolute path, fixed before -C can change directory. A
 # relative $0 (bin/worktree-orchard) resolved after the cd would point inside
 # the -C directory, and the picker's callbacks and the salvage lookup would
@@ -257,7 +266,8 @@ Columns:
   NAME    worktree name, or session name for a ▸ row
   GIT     count of uncommitted paths, or clean. MISSING means git still lists
           the worktree and the directory is gone; UNKNOWN means git status
-          could not be read there, and teardown refuses both
+          could not be read there, or the tree's .git pointers do not lead
+          back to its repo, so no git was run in it. Teardown refuses both
   SYNC    ahead and behind against the upstream branch, or against the repo's
           default branch when there is no upstream
   BY      who made the worktree: orchard, claude, zed, paseo, emdash, git, or
@@ -631,9 +641,42 @@ default_branch() {  # $1 repo root
   printf '%s\n' "$b"
 }
 
+# Whether a tree's git pointers lead back to its repo, checked before any git
+# runs in the tree. Its .git file must name a folder directly inside the
+# repo's worktrees folder, that folder's commondir must resolve to the repo's
+# git dir, and its gitdir file must name the tree's .git back. Otherwise git
+# there would read another repo's config, which may run a command of its
+# choosing. The main working tree passes when its .git leads to the git dir.
+pointers_ok() {  # $1 tree path  $2 repo root
+  local p=$1 common line gd cdir back
+  common=$(git -C "$2" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  common=$(cd "$common" 2>/dev/null && pwd -P) || return 1
+  [ ! -L "$p/.git" ] || return 1
+  if [ -d "$p/.git" ]; then
+    [ "$(cd "$p/.git" && pwd -P)" = "$common" ]; return
+  fi
+  { IFS= read -r line || [ -n "$line" ]; } < "$p/.git" 2>/dev/null || return 1
+  case "$line" in "gitdir: "?*) gd=${line#gitdir: } ;; *) return 1 ;; esac
+  case "$gd" in /*) ;; *) gd=$p/$gd ;; esac
+  gd=$(cd "$gd" 2>/dev/null && pwd -P) || return 1
+  # A main working tree whose git dir lives elsewhere (git init --separate-git-dir).
+  [ "$gd" = "$common" ] && return 0
+  [ "$(dirname "$gd")" = "$common/worktrees" ] || return 1
+  { IFS= read -r cdir || [ -n "$cdir" ]; } < "$gd/commondir" 2>/dev/null || return 1
+  case "$cdir" in /*) ;; *) cdir=$gd/$cdir ;; esac
+  [ "$(cd "$cdir" 2>/dev/null && pwd -P)" = "$common" ] || return 1
+  { IFS= read -r back || [ -n "$back" ]; } < "$gd/gitdir" 2>/dev/null || return 1
+  case "$back" in /*) ;; *) back=$gd/$back ;; esac
+  [ "$(cd "$(dirname "$back")" 2>/dev/null && pwd -P)/$(basename "$back")" = "$(cd "$p" && pwd -P)/.git" ]
+}
+
 git_state() {  # $1 worktree path  $2 repo root -> "<dirty><SEP><ahead/behind>"
   local p=$1 root=${2:-} dirty="-" ab="-" base
-  if [ -d "$p" ]; then
+  if [ -d "$p" ] && [ -n "$root" ] && ! pointers_ok "$p" "$root"; then
+    # Nothing is known about a tree git will not be run in, so it reads the
+    # way a failed git status does, and teardown refuses it.
+    dirty="UNKNOWN"
+  elif [ -d "$p" ]; then
     # `wc -l` counts zero lines from a git that died and exits 0, so piping
     # straight into it reports a corrupt or bare repo as "clean" and walks it
     # into the teardown gate. Capture the output and the exit code separately.
@@ -1228,6 +1271,11 @@ preview_row() {  # $1 key
   local block; block=$(run_hook preview "$path" "$w" "$(hook_cache)" 2>/dev/null)
   [ -n "$block" ] && { echo; printf '%s\n' "$block"; }
   echo
+  local root; root=$(field_for "$key" 11)
+  if [ -n "$root" ] && ! pointers_ok "$path" "$root"; then
+    echo "its .git pointers do not lead back to $root, so no git runs here."
+    return
+  fi
   # awk, not head: head quits after twenty lines, a long status then dies of
   # SIGPIPE, and pipefail with set -e ended the preview here, before the commits.
   git -C "$path" status -sb 2>/dev/null | awk 'NR <= 20'
@@ -1486,7 +1534,7 @@ make_tree() {  # $1 repo root  $2 name  [$3 base: any commit-ish, from new --bas
     [ -n "$base" ] || base=HEAD
   fi
   baseref=$(git -C "$root" rev-parse --short "$base" 2>/dev/null || echo '?')
-  git -C "$root" worktree add --no-track -b "$branch" "$path" "$base" >&2 || return 1
+  command git -c core.fsmonitor=false -C "$root" worktree add --no-track -b "$branch" "$path" "$base" >&2 || return 1
   echo "created $path on branch $branch, based on $base ($baseref)" >&2
   exclude_worktree_dir "$root"
   copy_includes "$root" "$path"
@@ -1600,6 +1648,15 @@ teardown_row() {  # $1 key  [$2 force: 1|0, from rm -f]
     echo "pruned $name from $root" >&2
     run_hook post_remove "$path" "$root" "$name" >&2
     return
+  fi
+
+  # Before anything runs git in the tree, the salvage step included. rm -f
+  # does not override this one: it is not a judgment about the tree's work but
+  # a sign that git there would read someone else's config.
+  if ! pointers_ok "$path" "$root"; then
+    echo "$PROG: $name's .git pointers do not lead back to $root, so it will not be removed." >&2
+    echo "    Check $path/.git, and the commondir and gitdir files in the folder it names, by hand." >&2
+    return 1
   fi
 
   # UNKNOWN means `git status` itself failed, so nothing is known about what is

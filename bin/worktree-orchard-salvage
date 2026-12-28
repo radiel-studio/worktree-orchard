@@ -46,6 +46,13 @@ case "${1-}" in
 esac
 [ $# -le 1 ] || { echo "$PROG: one tree at a time" >&2; exit 2; }
 
+# Every git call runs with fsmonitor and hooks off. The trees this reads are
+# often written by an agent working inside a sandbox, and this runs outside it:
+# an fsmonitor command or a hooks path, planted in a config git reads there,
+# is a command git would run on the agent's behalf with none of the sandbox's
+# limits. A function, so no call can miss it.
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+
 tree=$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null) \
   || { echo "$PROG: ${1:-.} is not inside a git worktree" >&2; exit 2; }
 common=$(git -C "$tree" rev-parse --path-format=absolute --git-common-dir) || exit 2
