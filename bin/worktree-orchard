@@ -153,6 +153,7 @@ expand_home() { case "$1" in "~") printf '%s\n' "$HOME" ;; "~/"*) printf '%s\n' 
 SCOPE=repo          # repo | all
 KINDS=both          # both | trees | tmux
 INTERACTIVE=0
+RM_YES=0            # rm -y: set only by the flag, never read from the environment
 # Whether a digit key opens its row or only moves to it. -i moves, -ia opens.
 DIGIT_OPENS=0
 CODE_ROOT=$(expand_home "${ORCHARD_CODE_ROOT:-$(cfg code_root "$HOME/code")}")
@@ -184,7 +185,7 @@ Usage: $PROG [-C <path>] [options]
        $PROG [-C <path>] open <name>
               [--agent NAME | --NAME | --shell]
               [--tmux | --no-tmux | --detach] [-- agent args...]
-       $PROG [-C <path>] rm [-f] <name>
+       $PROG [-C <path>] rm [-f] [-y] <name>
        $PROG [-C <path>] salvage [--check | --block] [<tree>]
 
   -C <path>          act as if started in <path>, the way git -C does. It
@@ -235,12 +236,16 @@ Usage: $PROG [-C <path>] [options]
                      already running is attached, and any agent args are
                      ignored with a note. Runs no hooks. --detach works as it
                      does for new; a running session is then left as it is
-  rm [-f] <name>     tear down the worktree of the current repo called <name>,
+  rm [-f] [-y] <name>
+                     tear down the worktree of the current repo called <name>,
                      whichever tool made it. Confirms first, refuses a dirty
                      tree or unpushed commits, saves gitignored work, and keeps
-                     the branch. -f lifts a worktree lock first, which Claude
-                     Code holds for the life of a session, and overrides a
-                     pre_remove hook's refusal
+                     the branch. It exits non-zero when it removes nothing,
+                     a declined or unanswered confirm included. -f lifts a
+                     worktree lock first, which Claude Code holds for the life
+                     of a session, and overrides a pre_remove hook's refusal.
+                     -y, --yes answers the confirm, for a script with no
+                     terminal; every refusal still stands
   salvage            save what removing a worktree would destroy into the main
                      checkout's .scratch/salvage/. See: $PROG salvage --help
 
@@ -399,9 +404,15 @@ case "${1-}" in
   rm)
     shift
     RM_FORCE=0
-    [ "${1-}" = -f ] && { RM_FORCE=1; shift; }
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -f) RM_FORCE=1; shift ;;
+        -y|--yes) RM_YES=1; shift ;;
+        *) break ;;
+      esac
+    done
     RM_NAME="${1-}"
-    case "$RM_NAME" in ""|-*) echo "$PROG: usage: $PROG rm [-f] <name>" >&2; exit 2 ;; esac
+    case "$RM_NAME" in ""|-*) echo "$PROG: usage: $PROG rm [-f] [-y] <name>" >&2; exit 2 ;; esac
     shift
     [ $# -eq 0 ] || { echo "$PROG rm: unexpected argument $1" >&2; exit 2; }
     do_rm=1
@@ -1647,7 +1658,7 @@ teardown_row() {  # $1 key  [$2 force: 1|0, from rm -f]
   [ -n "$root" ] || root=$(repo_root "$path" 2>/dev/null || repo_root)
 
   if [ "$dirty" = MISSING ]; then
-    confirm "prune metadata for the missing worktree $name in $root?" || return 0
+    confirm "prune metadata for the missing worktree $name in $root?" || { echo "$PROG: $name was not pruned." >&2; return 1; }
     git -C "$root" worktree prune
     echo "pruned $name from $root" >&2
     run_hook post_remove "$path" "$root" "$name" >&2
@@ -1730,7 +1741,9 @@ teardown_row() {  # $1 key  [$2 force: 1|0, from rm -f]
     fi
   fi
 
-  confirm "remove worktree $name at $path?" || return 0
+  # Non-zero, because rm's exit code is all a script has to go on. Exiting 0
+  # here told callers a declined or unanswered removal had happened.
+  confirm "remove worktree $name at $path?" || { echo "$PROG: $name was not removed." >&2; return 1; }
 
   # Resolved now, while the directory still exists to resolve.
   local real; real=$(cd "$path" 2>/dev/null && pwd -P) || real=$path
@@ -1769,8 +1782,11 @@ rename_row() {  # $1 key
 }
 
 confirm() {
+  [ "$RM_YES" = 1 ] && return 0
   printf '%s [y/N] ' "$1" >&2
-  local a; read -r a < "$(tty_in)" || return 1
+  # No answer at all (stdin empty or closed) ends the prompt's line, so the
+  # caller's "not removed" does not run on after the question.
+  local a; read -r a < "$(tty_in)" || { echo >&2; return 1; }
   case "$a" in y|Y|yes|YES) return 0 ;; *) echo "cancelled" >&2; return 1 ;; esac
 }
 

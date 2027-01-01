@@ -499,6 +499,27 @@ git -C "$R/.claude/worktrees/by-claude" checkout -q -- tracked.txt
 printf 'n\n' > "$WORK/no"
 STDIN_FILE="$WORK/no" run "$R" rm by-claude
 [ -d "$R/.claude/worktrees/by-claude" ] && ok "rm does nothing unless confirmed" || bad "rm does nothing unless confirmed" "tree removed"
+# A caller that trusts the exit code was told a declined removal succeeded,
+# and went on to act on a tree that was still there.
+STDIN_FILE="$WORK/no" run "$R" rm by-claude
+[ "$?" != 0 ] && ok "a declined rm exits non-zero" || bad "a declined rm exits non-zero" "exit 0"
+has "and says nothing was removed" "$(cat "$WORK/err")" "by-claude was not removed"
+run "$R" rm by-claude
+[ "$?" != 0 ] && ok "an rm with no answer on stdin exits non-zero" || bad "an rm with no answer on stdin exits non-zero" "exit 0"
+has "and the tree is still in git worktree list" "$(git -C "$R" worktree list)" "/.claude/worktrees/by-claude "
+run "$R" rm -y
+[ "$?" = 2 ] && ok "rm -y with no name is a usage error" || bad "rm -y with no name is a usage error" "$(cat "$WORK/err")"
+run "$R" new yes-one --none
+run "$R" rm -y yes-one
+[ "$?" = 0 ] && [ ! -e "$R/.claude/worktrees/yes-one" ] && ok "rm -y removes a safe tree with stdin closed" || bad "rm -y removes a safe tree with stdin closed" "$(cat "$WORK/err")"
+case "$(cat "$WORK/err")" in *"[y/N]"*) bad "and never prompts" "$(cat "$WORK/err")" ;; *) ok "and never prompts" ;; esac
+run "$R" new yes-two --none
+run "$R" rm --yes yes-two
+[ ! -e "$R/.claude/worktrees/yes-two" ] && ok "rm --yes is the long form" || bad "rm --yes is the long form" "$(cat "$WORK/err")"
+printf 'dirty\n' > "$R/.claude/worktrees/by-claude/tracked.txt"
+run "$R" rm -y by-claude
+[ "$?" != 0 ] && [ -d "$R/.claude/worktrees/by-claude" ] && ok "rm -y still refuses a dirty tree" || bad "rm -y still refuses a dirty tree" "$(cat "$WORK/err")"
+git -C "$R/.claude/worktrees/by-claude" checkout -q -- tracked.txt
 
 git -C "$R" worktree lock --reason "claude session 123" "$R/.claude/worktrees/by-claude"
 STDIN_FILE="$WORK/yes" run "$R" rm by-claude
@@ -525,7 +546,7 @@ STUB
 chmod +x "$WORK/longgit/git"
 PATH="$WORK/longgit:$PATH" STDIN_FILE="$WORK/yes" run "$R" rm by-claude
 has "a long worktree list still finds the lock" "$(cat "$WORK/err")" "worktree-orchard rm -f by-claude"
-STDIN_FILE="$WORK/yes" run "$R" rm -f by-claude
+run "$R" rm -y -f by-claude
 [ ! -e "$R/.claude/worktrees/by-claude" ] && ok "rm -f unlocks and removes" || bad "rm -f unlocks and removes" "$(cat "$WORK/err")"
 
 # === rm with salvage ==========================================================
@@ -544,6 +565,8 @@ git -C "$R/.claude/worktrees/sv2" commit -q --allow-empty -m "local only"
 ORCHARD_SALVAGE="$SALV" STDIN_FILE="$WORK/yes" run "$R" rm sv2
 [ "$?" != 0 ] && [ -d "$R/.claude/worktrees/sv2" ] && ok "rm refuses a tree with unpushed commits" || bad "rm refuses a tree with unpushed commits" "$(cat "$WORK/err")"
 has "and says to push first" "$(cat "$WORK/err")" "Push it first"
+ORCHARD_SALVAGE="$SALV" run "$R" rm -y sv2
+[ "$?" != 0 ] && [ -d "$R/.claude/worktrees/sv2" ] && ok "rm -y still refuses unpushed commits" || bad "rm -y still refuses unpushed commits" "$(cat "$WORK/err")"
 ORCHARD_SALVAGE="$WORK/no-such-salvage" STDIN_FILE="$WORK/yes" run "$R" rm sv2
 [ -d "$R/.claude/worktrees/sv2" ] && ok "a salvage that cannot run leaves the tree in place" || bad "a salvage that cannot run leaves the tree in place" "tree removed"
 has "and says salvage failed, not that work is unpushed" "$(cat "$WORK/err")" "salvage failed"
