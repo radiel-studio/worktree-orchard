@@ -97,6 +97,7 @@ Without `--all`, sessions are limited to the current repo too: a session counts 
 | `open <name> -- --resume <id>` | Open this repo's existing tree called `<name>` the way `enter` does, passing anything after `--` to the agent. It takes the same `--agent`, `--NAME`, `--shell`, `--tmux`, `--no-tmux` and `--detach` options as `new`, and the session gets the same `<repo>_<name>` name. If that session is already running, it attaches and prints a note that the agent arguments were ignored. No hooks run. Pair it with `new <name> --none` when files must go into the tree before the agent's first prompt reads them. |
 | `rm <name>` | Tear down this repo's tree called `<name>`, whichever tool made it. Same safety checks as the picker's `x` key. |
 | `rm -f <name>` | Lift a worktree lock first, and override a `pre_remove` hook's refusal. Claude Code locks a tree for the life of its session. |
+| `rm -y <name>` | Answer the confirm, for a script with no terminal. `--yes` is the long form. Every refusal still stands: a dirty tree, unpushed commits, a `pre_remove` refusal and a lock without `-f`. |
 | `salvage [--check \| --block] [<tree>]` | Run the salvage step on its own. See "What happens to my work when a tree is removed?" |
 
 Names take letters, digits, `_` and `-` only. A dot is refused because tmux reads `.` as the pane separator in `session:window.pane`, so a tree called `my.feature` would get a session it could never rejoin.
@@ -107,13 +108,14 @@ If the worktree directory sits inside your checkout and the repo does not alread
 
 ## How do I drive it from a script?
 
-Three flags exist so a script can create trees and start agents across several repos without a terminal:
+Four flags exist so a script can create trees and start agents across several repos without a terminal:
 
 | Flag | What it does |
 |---|---|
 | `-C <path>` | Act as if started in `<path>`, the way `git -C` does. It comes first, before the verb, and works for every verb and the table. Tree, branch and session names come out exactly as they would from inside that repo. |
 | `new --base <ref>` | Choose what the new branch starts from. See "Making and removing trees". |
 | `--detach` | For `new` and `open`. Create the tmux session and exit 0 without attaching, which is what fails with no terminal. It implies tmux mode. |
+| `rm -y` | Remove a tree without the confirm, which otherwise reads stdin. `rm` exits non-zero whenever it removes nothing, so a declined or unanswered confirm, or any refusal, tells the script the tree is still there. |
 
 `--detach` never starts a tmux server. A server inherits the environment of the process that starts it and passes it to every pane created afterwards, so a script's environment would leak into sessions it never meant to touch. With no server running, `--detach` exits non-zero, says to start one, and creates nothing: no tree, no branch, no session. `open --detach` on a session that is already running leaves it as it is and exits 0.
 
@@ -185,7 +187,7 @@ Removing a worktree deletes three kinds of work that exist nowhere else: uncommi
 1. A tree with uncommitted changes is refused. Commit or discard first.
 2. Your `pre_remove` hook runs, if you set one, and a nonzero exit refuses the removal, naming `rm -f` to override it. Then a locked tree is refused, with the `rm -f` command to unlock it.
 3. A tree with commits no remote has is refused. Push first.
-4. You confirm.
+4. You confirm, unless `rm -y` answered for you. A declined or unanswered confirm removes nothing, and `rm` exits non-zero.
 5. The salvage step copies gitignored files worth keeping into the main checkout's `.scratch/salvage/<tree>-<time>/`. Those are the paths in your `salvage_keep` setting, plus any `.worktreeinclude` file whose copy in the tree differs from the main checkout's. Each salvage folder has a `SALVAGE.txt` that says how to restore what it holds.
 6. git removes the tree, then its tmux session is killed, then your `post_remove` hook runs. Removal comes first because it is the step that can fail; the other two cannot be undone.
 
